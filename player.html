@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Tester HLS AES-128</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --panel: #1e293b;
+      --surface: #0f172a;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #2563eb;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      display: grid;
+      gap: 14px;
+    }
+    h1 { margin: 0; font-size: 18px; }
+    label { font-size: 12px; color: var(--muted); display: grid; gap: 6px; }
+    input, textarea, button {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+    }
+    textarea { min-height: 90px; font-family: ui-monospace, monospace; font-size: 12px; }
+    .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+    button {
+      width: auto;
+      background: var(--accent);
+      border: 0;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 10px 18px;
+    }
+    button.secondary { background: #334155; }
+    video {
+      width: 100%;
+      max-height: 480px;
+      background: #000;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12px;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Player de Teste HLS (AES-128)</h1>
+
+    <label>
+      URL do playlist.m3u8
+      <div class="row">
+        <input id="m3u8-url" type="url" placeholder="https://raw.githubusercontent.com/OWNER/REPO/main/hls/HASH/playlist.m3u8">
+        <button id="btn-load">Carregar URL</button>
+      </div>
+    </label>
+
+    <label>
+      Ou cole o conteúdo raw do playlist.m3u8 (opcional)
+      <textarea id="m3u8-text" placeholder="#EXTM3U
+..."></textarea>
+    </label>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button id="btn-load-text" class="secondary">Testar texto colado</button>
+      <button id="btn-clear" class="secondary">Limpar log</button>
+    </div>
+
+    <video id="video" controls playsinline></video>
+
+    <pre id="log">Aguardando URL ou playlist...</pre>
+  </div>
+
+  <script>
+    const video = document.getElementById('video');
+    const urlInput = document.getElementById('m3u8-url');
+    const textInput = document.getElementById('m3u8-text');
+    const logEl = document.getElementById('log');
+    let hls = null;
+    let blobUrl = null;
+
+    function log(msg) {
+      const ts = new Date().toLocaleTimeString('pt-BR');
+      logEl.textContent += `\n[${ts}] ${msg}`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function destroyCurrent() {
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+    }
+
+    function playSource(src) {
+      destroyCurrent();
+      log(`Iniciando reprodução: ${src}`);
+
+      if (Hls.isSupported()) {
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          xhrSetup(xhr) {
+            xhr.withCredentials = false;
+          }
+        });
+
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          log(`Manifest carregado. Níveis: ${data.levels.length}`);
+          video.play().catch(() => log('Clique em Play para iniciar (autoplay bloqueado).'));
+        });
+
+        hls.on(Hls.Events.KEY_LOADED, (_, data) => {
+          log(`Chave AES-128 carregada: ${data.frag?.decryptdata?.uri || 'OK'}`);
+        });
+
+        hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+          log(`Fatia carregada: ${data.frag.sn} (${data.frag.stats.total} bytes)`);
+        });
+
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          log(`ERRO [${data.type} / ${data.details}] fatal=${data.fatal}`);
+          if (data.fatal) {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                log('Erro de rede/CORS ou 404 na playlist/chave/fatia.');
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls.recoverMediaError();
+                break;
+              default:
+                destroyCurrent();
+                break;
+            }
+          }
+        });
+
+        hls.loadSource(src);
+        hls.attachMedia(video);
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = src;
+        video.addEventListener('loadedmetadata', () => video.play().catch(() => {}), { once: true });
+      } else {
+        log('Seu navegador não suporta HLS nem hls.js.');
+      }
+    }
+
+    document.getElementById('btn-load').addEventListener('click', () => {
+      const url = urlInput.value.trim();
+      if (!url) return log('Informe uma URL válida.');
+      playSource(url);
+    });
+
+    document.getElementById('btn-load-text').addEventListener('click', () => {
+      const txt = textInput.value.trim();
+      if (!txt) return log('Cole o conteúdo do playlist.m3u8.');
+      const blob = new Blob([txt], { type: 'application/vnd.apple.mpegurl' });
+      blobUrl = URL.createObjectURL(blob);
+      playSource(blobUrl);
+    });
+
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      logEl.textContent = 'Log limpo.';
+    });
+  </script>
+</body>
+</html>
